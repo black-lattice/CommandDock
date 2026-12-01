@@ -2,6 +2,17 @@ import AppKit
 import ApplicationServices
 import CommandDockCore
 
+extension KeyModifiers {
+    init(quartzFlags flags: CGEventFlags) {
+        self.init()
+        if flags.contains(.maskCommand) { insert(.command) }
+        if flags.contains(.maskShift) { insert(.shift) }
+        if flags.contains(.maskControl) { insert(.control) }
+        if flags.contains(.maskAlternate) { insert(.option) }
+        if flags.contains(.maskSecondaryFn) { insert(.function) }
+    }
+}
+
 final class EventListener {
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
@@ -23,6 +34,7 @@ final class EventListener {
     var visible: () -> Bool = { false }
     var active: () -> Bool = { false }
     var reveal: () -> Void = {}
+    var unboundKeyPressed: (KeyboardKey) -> Void = { _ in }
     var bound: (UInt16) -> Bool = { _ in false }
     var overlayContains: (CGPoint) -> Bool = { _ in false }
     var maximumDuration: () -> Double = { 0.5 }
@@ -151,7 +163,7 @@ final class EventListener {
             recognizer.keyUp(event.keyCode)
             return router.keyUp(code: event.keyCode) == .consume ? nil : event
         }
-        let flags = modifiers(CGEventFlags(rawValue: UInt64(event.modifierFlags.rawValue)))
+        let flags = KeyModifiers(quartzFlags: CGEventFlags(rawValue: UInt64(event.modifierFlags.rawValue)))
         if event.type == .flagsChanged {
             guard active() else { return event }
             _ = recognizer.flagsChanged(keyCode: event.keyCode, modifiers: flags, time: event.timestamp)
@@ -166,21 +178,11 @@ final class EventListener {
         let isBound = bound(code)
         let action = router.keyDown(code: code, modifiers: modifiers, visible: active(), bound: isBound, repeatKey: repeatKey)
         let consumed = action.perform(dismiss: dismiss, launch: launch)
-        // An unassigned key should show help immediately rather than leave the
-        // user in an invisible input session.
-        if action == .consume && active() && !visible() && !isBound && !repeatKey {
-            reveal()
+        if action == .consume, !repeatKey, !isBound, active(), let key = KeyboardLayout.key(code: code) {
+            unboundKeyPressed(key)
+            if !visible() { reveal() }
         }
         return consumed
-    }
-    private func modifiers(_ flags: CGEventFlags) -> KeyModifiers {
-        var result: KeyModifiers = []
-        if flags.contains(.maskCommand) { result.insert(.command) }
-        if flags.contains(.maskShift) { result.insert(.shift) }
-        if flags.contains(.maskControl) { result.insert(.control) }
-        if flags.contains(.maskAlternate) { result.insert(.option) }
-        if flags.contains(.maskSecondaryFn) { result.insert(.function) }
-        return result
     }
     func handle(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
@@ -208,12 +210,13 @@ final class EventListener {
             }
             return consumed ? nil : Unmanaged.passUnretained(event)
         }
+        let repeatKey = type == .keyDown && event.getIntegerValueField(.keyboardEventAutorepeat) != 0
         if draining {
             if type == .keyDown && router.keyDown(code: code, modifiers: [], visible: false,
-                bound: false, repeatKey: true) == .consume { return nil }
+                bound: false, repeatKey: repeatKey) == .consume { return nil }
             return Unmanaged.passUnretained(event)
         }
-        let flags = modifiers(event.flags)
+        let flags = KeyModifiers(quartzFlags: event.flags)
         switch type {
         case .flagsChanged:
             // A key or button release may have been delivered outside this tap.
@@ -244,7 +247,6 @@ final class EventListener {
         case .keyDown:
             triggerMatcher.reset()
             recognizer.keyDown(code)
-            let repeatKey = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
             if enabled(), triggerMode() == .shortcut, customHotKey().matches(code: code, modifiers: flags), !repeatKey {
                 router.consume(code)
                 shortcutModifiersHeld = true
@@ -253,8 +255,7 @@ final class EventListener {
             }
             // Previously swallowed keys still own their repeats/releases even
             // after the session ends or triggering is temporarily disabled.
-            if routeKey(code: code, modifiers: flags,
-                repeatKey: event.getIntegerValueField(.keyboardEventAutorepeat) != 0) { return nil }
+            if routeKey(code: code, modifiers: flags, repeatKey: repeatKey) { return nil }
         case .leftMouseDown,.rightMouseDown,.otherMouseDown:
             triggerMatcher.reset()
             recognizer.mouseDown(Int(event.getIntegerValueField(.mouseEventButtonNumber)))

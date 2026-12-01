@@ -17,11 +17,36 @@ extension AppStore {
     }
     static func fileBinding(_ url: URL) -> AppBinding? {
         guard url.isFileURL, FileManager.default.fileExists(atPath: url.path) else { return nil }
-        let isApplication = url.pathExtension.lowercased() == "app" && Bundle(url: url) != nil
+        let bundle = url.pathExtension.lowercased() == "app" ? Bundle(url: url) : nil
         let isDirectory = (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
-        return AppBinding(bundleIdentifier: isApplication ? Bundle(url: url)?.bundleIdentifier : nil,
-            path: url.path, name: isApplication ? url.deletingPathExtension().lastPathComponent : url.lastPathComponent,
-            kind: isApplication ? .application : isDirectory ? .folder : .file)
+        if let bundle {
+            let displayName = FileManager.default.displayName(atPath: url.path)
+            let name = displayName.lowercased().hasSuffix(".app") ? String(displayName.dropLast(4)) : displayName
+            return AppBinding(bundleIdentifier: bundle.bundleIdentifier, path: url.path, name: name)
+        }
+        return AppBinding(path: url.path, name: url.lastPathComponent, kind: isDirectory ? .folder : .file)
+    }
+    static func runningApplicationBindings(from running: [NSRunningApplication]) -> [AppBinding] {
+        var seen = Set<URL>()
+        let applications = running.compactMap { app -> AppBinding? in
+            guard app.activationPolicy == .regular, !app.isTerminated,
+                  app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+                  let url = app.bundleURL?.standardizedFileURL, seen.insert(url).inserted,
+                  let binding = fileBinding(url), binding.kind == .application else { return nil }
+            return binding
+        }
+        return applications.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+    func editorFileTarget(for draft: AppBinding) -> AppBinding? {
+        if draft.path.hasPrefix("/"),
+           let selected = Self.fileBinding(URL(fileURLWithPath: draft.path)), selected.kind == draft.kind,
+           draft.kind != .application || draft.bundleIdentifier == nil || selected.bundleIdentifier == draft.bundleIdentifier {
+            return selected
+        }
+        guard draft.kind == .application, let identifier = draft.bundleIdentifier,
+              let url = url(for: draft, refresh: true), let selected = Self.fileBinding(url),
+              selected.kind == .application, selected.bundleIdentifier == identifier else { return nil }
+        return selected
     }
     func launch(_ code: UInt16, foregroundApplication: NSRunningApplication? = nil) {
         guard let binding = binding(for: code) else { return }

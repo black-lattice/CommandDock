@@ -32,7 +32,12 @@ public struct OverlayKeyRouter {
         consumed.remove(code) != nil ? .consume : .passThrough
     }
     public mutating func keyDown(code: UInt16, modifiers: KeyModifiers, visible: Bool, bound: Bool, repeatKey: Bool) -> OverlayKeyAction {
-        if consumed.contains(code) { return .consume }
+        if consumed.contains(code) {
+            if repeatKey { return .consume }
+            // A fresh press starts a new pair, even when the previous release
+            // occurred outside the local monitor's window.
+            consumed.remove(code)
+        }
         guard visible else { return .passThrough }
         // All modifier shortcuts immediately return to the foreground application.
         guard modifiers.isEmpty else { return .dismissAndPassThrough }

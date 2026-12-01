@@ -54,10 +54,10 @@ Before the first release with updates, set the GitHub Actions secret `SPARKLE_PR
 
 ## Get started
 
-1. Open the app's settings from its `⌘` menu bar icon and select Key Bindings (按键绑定).
-2. Click a number, letter, punctuation, or space key and choose a destination.
-3. Close the settings window or switch to another app, then tap and release `⌘` to show the launcher.
-4. Press the mapped physical key or click its icon. The destination opens and the launcher closes.
+1. Choose Key Bindings (按键绑定…) from the `⌘` menu, or click an empty key in the launcher to configure it directly.
+2. Select a running app or browse for a destination, then save. You can search for existing bindings by name or key in settings.
+3. Choose Try Launcher (试用浮窗) to preview the keyboard, or switch to another app and use your configured trigger. The default is a tap and release of `⌘`.
+4. Press the mapped key or click its icon to launch. If you forget a key, switch to By Name (按名称). Click a name to launch or its pencil to edit.
 5. Press `Esc`, tap `⌘` again, or click outside to dismiss the launcher.
 
 Combinations such as `⌘C`, `⌘V`, `⌘Tab`, and `⌘Space` keep their normal behavior. Bindings follow physical key positions and work while using a Chinese input method.
@@ -72,13 +72,13 @@ Apple Shortcut bindings use the full name of an existing local shortcut. Executi
 
 ### Triggers and pauses
 
-In General (通用), choose the trigger, the maximum Command hold time, and the list of apps that pause global triggering. Custom key combinations must include at least one of Control, Option, or Command.
+In General (通用), choose the trigger, the maximum Command hold time, and the list of apps that pause global triggering. To set a custom shortcut, click Record Shortcut (录制快捷键…) and press a combination that includes Control, Option, or Command. Press Esc to cancel recording.
 
 Enable the delayed keyboard hint experiment (盲操作实验：延迟显示键盘提示) to launch with a mapped key before the keyboard appears. If you wait, the keyboard becomes visible. Show Launcher (显示浮窗) in the menu bar always opens it immediately.
 
 ### Back up and move bindings
 
-Export a JSON file in settings and import it on another computer. The file contains launch targets, selected browsers, and app hide options. General preferences, including triggers and pause lists, are configured separately on each computer. Referenced apps, files, and shortcuts must be available on the destination computer.
+Use More (更多) in Key Bindings to export a JSON file and import it on another computer. The file contains launch targets, selected browsers, and app hide options. General preferences, including triggers and pause lists, are configured separately on each computer. Referenced apps, files, and shortcuts must be available on the destination computer.
 
 ## Privacy and usage notes
 

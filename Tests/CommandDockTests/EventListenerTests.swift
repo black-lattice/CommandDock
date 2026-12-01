@@ -18,10 +18,17 @@ final class EventListenerTests: XCTestCase {
         return event
     }
 
-    private func localKey(_ code: UInt16, down: Bool = true, modifiers: NSEvent.ModifierFlags = [], repeatKey: Bool = false) -> NSEvent {
+    private func localKey(_ code: UInt16, down: Bool = true, modifiers: NSEvent.ModifierFlags = [], repeatKey: Bool = false, windowNumber: Int = 0) -> NSEvent {
         NSEvent.keyEvent(with: down ? .keyDown : .keyUp, location: .zero,
-            modifierFlags: modifiers, timestamp: 1, windowNumber: 0, context: nil,
+            modifierFlags: modifiers, timestamp: 1, windowNumber: windowNumber, context: nil,
             characters: "", charactersIgnoringModifiers: "", isARepeat: repeatKey, keyCode: code)!
+    }
+
+    private func consumesKey(_ code: UInt16, in listener: EventListener, local: Bool, down: Bool = true, repeatKey: Bool = false) -> Bool {
+        if local {
+            return listener.handleLocalEvent(localKey(code, down: down, repeatKey: repeatKey)) == nil
+        }
+        return listener.handle(down ? .keyDown : .keyUp, key(code, down: down, repeatKey: repeatKey)) == nil
     }
 
     func testLocalAndGlobalReservedKeysAndShortcutsActuallyPassThrough() {
@@ -33,6 +40,7 @@ final class EventListenerTests: XCTestCase {
                 listener.active = { active }
                 listener.dismiss = { active = false; dismissals += 1 }
                 listener.launch = { _ in XCTFail("Shortcut must not launch a binding") }
+                listener.unboundKeyPressed = { _ in XCTFail("Reserved keys and shortcuts must not show binding feedback") }
                 listener.bound = { _ in true }
                 if local {
                     XCTAssertNotNil(listener.handleLocalEvent(localKey(code, modifiers: code == 8 ? .command : [])))
@@ -163,6 +171,45 @@ final class EventListenerTests: XCTestCase {
         XCTAssertTrue(listener.handle(.keyUp, key(0, down: false)) == nil)
     }
 
+    func testUnboundFeedbackOncePerPressAndOnlyDuringSession() {
+        for local in [false, true] {
+            let listener = EventListener()
+            var visible = false
+            var active = true
+            var keys: [UInt16] = []
+            var reveals = 0
+            listener.active = { active }
+            listener.visible = { visible }
+            listener.unboundKeyPressed = { keys.append($0.code) }
+            listener.reveal = { reveals += 1; visible = true }
+            for _ in 0..<2 {
+                XCTAssertTrue(consumesKey(0, in: listener, local: local))
+                XCTAssertTrue(consumesKey(0, in: listener, local: local, repeatKey: true))
+                XCTAssertTrue(consumesKey(0, in: listener, local: local, down: false))
+            }
+            active = false
+            XCTAssertFalse(consumesKey(0, in: listener, local: local))
+            XCTAssertEqual(keys, [0, 0])
+            XCTAssertEqual(reveals, 1)
+        }
+    }
+
+    func testFreshPressAfterMissedReleasePassesThroughAfterLaunch() {
+        for local in [false, true] {
+            let listener = EventListener()
+            var active = true
+            listener.active = { active }
+            listener.bound = { $0 == 12 }
+            listener.launch = { _ in active = false }
+            listener.unboundKeyPressed = { _ in XCTFail("A bound key must not prompt for a binding") }
+            XCTAssertTrue(consumesKey(12, in: listener, local: local))
+            XCTAssertTrue(consumesKey(12, in: listener, local: local, repeatKey: true))
+            // The key-up went to the launched application.
+            XCTAssertFalse(consumesKey(12, in: listener, local: local))
+            XCTAssertFalse(consumesKey(12, in: listener, local: local, down: false))
+        }
+    }
+
     func testMouseClickCancelsPendingSessionWithoutSwallowingClick() {
         let listener = EventListener()
         var active = true
@@ -208,6 +255,55 @@ final class EventListenerTests: XCTestCase {
         listener.toggle = { XCTFail("Excluded application must not trigger") }
         XCTAssertTrue(listener.handle(.keyDown, key(49, modifiers: [.maskControl, .maskAlternate])) != nil)
         XCTAssertTrue(listener.handle(.keyUp, key(49, down: false)) != nil)
+    }
+
+    func testRecordedShortcutUsesTheSamePhysicalKeyAndModifiersAsTheGlobalTrigger() throws {
+        let shortcut = try XCTUnwrap(CustomHotKey(recording: localKey(12, modifiers: [.option, .shift, .capsLock])))
+        let listener = EventListener()
+        listener.triggerMode = { .shortcut }
+        listener.customHotKey = { shortcut }
+        var toggles = 0
+        listener.toggle = { toggles += 1 }
+        XCTAssertNil(listener.handle(.keyDown, key(12, modifiers: [.maskAlternate, .maskShift])))
+        XCTAssertEqual(toggles, 1)
+        XCTAssertNil(CustomHotKey(recording: localKey(12)))
+        XCTAssertNil(CustomHotKey(recording: localKey(12, modifiers: .shift)))
+        XCTAssertNil(CustomHotKey(recording: localKey(12, modifiers: [.control, .function])))
+        XCTAssertNil(CustomHotKey(recording: localKey(123, modifiers: .command)))
+    }
+
+    func testRecorderHandlesCancellationWindowChangesAndHeldShortcutWithoutActivatingAWindow() {
+        final class SettingsWindow: NSWindow {
+            override var isKeyWindow: Bool { true }
+        }
+        _ = NSApplication.shared
+        let window = SettingsWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100),
+                                    styleMask: [.titled], backing: .buffered, defer: false)
+        let recorder = ShortcutRecorderButton(frame: window.contentView!.bounds)
+        window.contentView?.addSubview(recorder)
+        var captured: [CustomHotKey] = []
+        var hint: String?
+        recorder.save = { captured.append($0) }
+        recorder.hint = { hint = $0 }
+        let valid = localKey(12, modifiers: .command, windowNumber: window.windowNumber)
+        let invalid = localKey(12, windowNumber: window.windowNumber)
+        recorder.toggleRecording()
+        XCTAssertNil(recorder.handleRecordingEvent(invalid))
+        XCTAssertNotNil(hint)
+        XCTAssertNil(recorder.handleRecordingEvent(localKey(53, windowNumber: window.windowNumber)))
+        XCTAssertNotNil(recorder.handleRecordingEvent(valid))
+        recorder.toggleRecording()
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+        XCTAssertNotNil(recorder.handleRecordingEvent(valid))
+        XCTAssertTrue(captured.isEmpty)
+
+        recorder.toggleRecording()
+        XCTAssertNil(recorder.handleRecordingEvent(valid))
+        XCTAssertNil(recorder.handleRecordingEvent(localKey(12, modifiers: .command, repeatKey: true, windowNumber: window.windowNumber)))
+        XCTAssertNil(recorder.handleRecordingEvent(localKey(12, down: false, windowNumber: window.windowNumber)))
+        XCTAssertNotNil(recorder.handleRecordingEvent(valid))
+        XCTAssertNil(hint)
+        XCTAssertEqual(captured, [CustomHotKey(code: 12, modifiers: KeyModifiers.command.rawValue)])
     }
 
     func testTypingBetweenCommandTapsCancelsDoubleTap() {

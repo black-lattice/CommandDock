@@ -3,8 +3,8 @@ import CommandDockCore
 
 struct BindingKeyboardView: View {
     @ObservedObject var store: AppStore
+    let edit: (KeyboardKey) -> Void
     @State private var targetedKey: UInt16?
-    @State private var editingKey: KeyboardKey?
     @State private var hoveredKey: UInt16?
     @State private var removalKey: KeyboardKey?
     @State private var confirmRemoval = false
@@ -37,12 +37,11 @@ struct BindingKeyboardView: View {
                 }
             }
         }.frame(maxWidth: .infinity)
-        .sheet(item: $editingKey) { key in BindingEditor(store: store, key: key) }
         .alert("清除绑定？", isPresented: $confirmRemoval, presenting: removalKey) { key in
             Button("取消", role: .cancel) {}
             Button("清除", role: .destructive) { store.set(nil, for: key.code) }
         } message: { key in
-            Text("确定清除「\(key.label)」键的应用绑定吗？")
+            Text("确定清除「\(key.label)」键的绑定吗？")
         }
     }
 
@@ -52,7 +51,7 @@ struct BindingKeyboardView: View {
         let missing = binding.map { store.url(for: $0) == nil } ?? false
         return ZStack(alignment: .topTrailing) {
             Button {
-                editingKey = key
+                edit(key)
             } label: {
                 VStack(spacing: 2) {
                     Text(key.label).font(.system(size: 10, weight: .medium, design: .monospaced))
@@ -95,7 +94,7 @@ struct BindingKeyboardView: View {
         .onDrag { BindingDrop.provider(for: key.code, bound: binding != nil) }
         .onDrop(of: BindingDrop.types, delegate: BindingDrop(store: store, code: key.code, targeted: $targetedKey))
         .contextMenu {
-            Button("编辑绑定…") { editingKey = key }
+            Button("编辑绑定…") { edit(key) }
             if binding != nil {
                 Button("清除绑定…") { removalKey = key; confirmRemoval = true }
             }

@@ -5,6 +5,7 @@ import CommandDockCore
 
 final class AppStore: ObservableObject {
     @Published private(set) var bindings: [UInt16: AppBinding] = [:]
+    @Published var unboundKeyHint: KeyboardKey?
     @Published var listenerReady = false
     @Published var listenerMessage = ""
     @Published var paused = false
@@ -71,6 +72,27 @@ final class AppStore: ObservableObject {
         if autoPausedAppName != name { autoPausedAppName = name }
     }
     func binding(for code: UInt16) -> AppBinding? { bindings[code] }
+
+    func keys(matching search: String) -> [KeyboardKey] {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return [] }
+        let label = query == "空格" ? "space" : query.replacingOccurrences(of: "-", with: "−")
+        let exactKey = KeyboardLayout.bindable.first { $0.label.caseInsensitiveCompare(label) == .orderedSame }
+        let names = KeyboardLayout.bindable.filter { key in
+            key != exactKey && bindings[key.code]?.name.localizedStandardContains(query) == true
+        }
+        return exactKey.map { [$0] + names } ?? names
+    }
+
+    var triggerLabel: String { triggerMode == .shortcut ? customHotKey.label : triggerMode.title }
+
+    var listenerStatus: String {
+        if paused { return "全局呼出已暂停" }
+        if !listenerReady { return "全局键盘监听未连接" }
+        if let app = autoPausedAppName { return "在「\(app)」中暂停呼出" }
+        return "呼出方式 · \(triggerLabel)"
+    }
+
     func url(for binding: AppBinding, refresh: Bool = false) -> URL? {
         if binding.kind == .shortcut { return binding.shortcutURL }
         if binding.kind == .website { return AppBinding.websiteURL(binding.path) }

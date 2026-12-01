@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-VERSION="${VERSION:-1.1.2}"
+VERSION="${VERSION:-1.1.3}"
 BUILD_NUMBER="${BUILD_NUMBER:-1}"
 SIGNING_IDENTITY="${SIGNING_IDENTITY:--}"
 NOTARIZE="${NOTARIZE:-0}"
@@ -30,7 +30,9 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 ARM_BIN="$(swift build -c release --arch arm64 --scratch-path .build/arm64 --show-bin-path)/CommandDock"
 INTEL_BIN="$(swift build -c release --arch x86_64 --scratch-path .build/x86_64 --show-bin-path)/CommandDock"
 lipo -create "$ARM_BIN" "$INTEL_BIN" -output "$APP/Contents/MacOS/CommandDock"
-lipo "$APP/Contents/MacOS/CommandDock" -verify_arch arm64 x86_64
+for ARCH in arm64 x86_64; do
+  lipo "$APP/Contents/MacOS/CommandDock" -verify_arch "$ARCH"
+done
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

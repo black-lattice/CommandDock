@@ -63,4 +63,35 @@ final class AppStoreTests: XCTestCase {
         XCTAssertEqual(AppStore.fileBinding(file)?.name, "notes.v2.txt")
         XCTAssertNil(AppStore.fileBinding(URL(string: "https://example.com")!))
     }
+
+    func testEditorRequiresExplicitFolderTarget() {
+        let store = AppStore(defaults: defaults)
+        for path in ["", "."] {
+            XCTAssertNil(store.editorFileTarget(for: AppBinding(path: path, name: "", kind: .folder)))
+        }
+        let folder = FileManager.default.temporaryDirectory
+        XCTAssertEqual(store.editorFileTarget(for: AppBinding(path: folder.path, name: "", kind: .folder))?.path, folder.path)
+        XCTAssertNil(store.editorFileTarget(for: AppBinding(path: folder.path, name: "", kind: .file)))
+    }
+
+    func testBindingSearchPrioritizesPhysicalKeyAndIncludesUnassignedKeys() {
+        let store = AppStore(defaults: defaults)
+        store.set(AppBinding(path: "/Safari.app", name: "Safari"), for: 12)
+        XCTAssertEqual(store.keys(matching: " a ").map(\.label), ["A", "Q"])
+        XCTAssertEqual(store.keys(matching: "safari").map(\.label), ["Q"])
+        XCTAssertEqual(store.keys(matching: "空格").map(\.label), ["space"])
+        XCTAssertEqual(store.keys(matching: "-").map(\.code), [27])
+        XCTAssertTrue(store.keys(matching: " \n ").isEmpty)
+        XCTAssertTrue(store.keys(matching: "missing").isEmpty)
+    }
+
+    func testEditorRepairsMovedApplicationUsingItsIdentifier() throws {
+        let store = AppStore(defaults: defaults)
+        let identifier = "com.apple.finder"
+        let installed = try XCTUnwrap(NSWorkspace.shared.urlForApplication(withBundleIdentifier: identifier))
+        let app = AppBinding(bundleIdentifier: identifier, path: "/Old/Finder.app", name: "我的文件")
+        let target = try XCTUnwrap(store.editorFileTarget(for: app))
+        XCTAssertEqual(target.path, installed.path)
+        XCTAssertEqual(target.bundleIdentifier, identifier)
+    }
 }

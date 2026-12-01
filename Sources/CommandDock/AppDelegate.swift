@@ -4,13 +4,16 @@ import Combine
 import ApplicationServices
 import CommandDockCore
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
     private let store = AppStore()
     private let listener = EventListener()
     private var statusItem: NSStatusItem!
+    private let menuStatus = NSMenuItem()
+    private let pauseItem = NSMenuItem()
     private var updater: AppUpdater?
     private var overlay: LauncherPanel?
     private var settingsWindow: NSWindow?
+    private let settingsNavigation = SettingsNavigation()
     private var subscriptions: Set<AnyCancellable> = []
     private var workspaceObservers: [NSObjectProtocol] = []
     private var showingError = false
@@ -43,6 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }.store(in: &subscriptions)
         listener.active = { [weak self] in self?.session.isActive == true }
         listener.reveal = { [weak self] in self?.schedulePresentation(delay: 0) }
+        listener.unboundKeyPressed = { [weak self] key in self?.store.unboundKeyHint = key }
         listener.visible = { [weak self] in self?.overlay?.isVisible == true }
         listener.bound = { [weak self] code in self?.store.binding(for: code) != nil }
         listener.maximumDuration = { [weak self] in self?.store.tapDuration ?? 0.5 }
@@ -103,7 +107,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         connectListener()
         if !UserDefaults.standard.bool(forKey: "hasLaunched") || !store.listenerReady {
             UserDefaults.standard.set(true, forKey: "hasLaunched")
-            showSettings()
+            openSettings(store.listenerReady ? .bindings : .general)
         }
     }
     func applicationDidBecomeActive(_ notification: Notification) {
@@ -130,29 +134,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         menu.addItem(quit)
         appItem.submenu = menu
         bar.addItem(appItem)
+        // Text fields in a manually created AppKit app use the responder chain
+        // for standard editing commands, including in SwiftUI sheets.
+        let edit = NSMenu(title: "编辑")
+        edit.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
+        let redo = edit.addItem(withTitle: "重做", action: Selector(("redo:")), keyEquivalent: "z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "复制", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        let editItem = NSMenuItem()
+        editItem.submenu = edit
+        bar.addItem(editItem)
         NSApp.mainMenu = bar
     }
     private func setupMenu() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem.button?.image = NSImage(systemSymbolName: "command", accessibilityDescription: "CommandDock")
         let menu = NSMenu()
-        let title = NSMenuItem(title: "CommandDock", action: nil, keyEquivalent: "")
-        title.isEnabled = false; menu.addItem(title)
+        menu.delegate = self
+        menuStatus.isEnabled = false
+        menu.addItem(menuStatus)
         addItem("显示浮窗", action: #selector(showFromMenu), to: menu)
-        addItem("按键绑定与设置…", action: #selector(showSettings), to: menu)
+        addItem("按键绑定…", action: #selector(showBindings), to: menu)
+        addItem("通用设置…", action: #selector(showSettings), to: menu)
         menu.addItem(.separator())
-        addItem("暂停 / 恢复监听", action: #selector(togglePause), to: menu)
+        pauseItem.target = self
+        pauseItem.action = #selector(togglePause)
+        menu.addItem(pauseItem)
         addItem("重新连接键盘监听", action: #selector(reconnect), to: menu)
         menu.addItem(.separator())
         updater = AppUpdater(menu: menu, statusItem: statusItem)
         addItem("退出 CommandDock", action: #selector(quit), to: menu)
         statusItem.menu = menu
     }
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menuStatus.title = store.listenerStatus
+        pauseItem.title = store.paused ? "恢复全局呼出" : "暂停全局呼出"
+    }
     private func addItem(_ title: String, action: Selector, to menu: NSMenu) {
         let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
         item.target = self; menu.addItem(item)
     }
     @objc private func showFromMenu() {
+        if settingsWindow?.attachedSheet != nil {
+            NSApp.activate(ignoringOtherApps: true)
+            settingsWindow?.makeKeyAndOrderFront(nil)
+            return
+        }
         settingsWindow?.orderOut(nil)
         if NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier {
             previousApplication?.activate(options: .activateIgnoringOtherApps)
@@ -166,11 +197,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             beginSession(delay: store.blindLaunchEnabled ? store.hintDelay : 0, measure: store.blindLaunchEnabled)
         }
     }
-    private func beginSession(delay: Double, measure: Bool) {
+    private func beginSession(delay: Double, measure: Bool, fromSettings: Bool = false) {
         hideOverlay(restoreFocus: false)
         listener.prepareLocalSession()
         let front = NSWorkspace.shared.frontmostApplication
-        overlayApplication = front?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? previousApplication : front
+        if fromSettings {
+            // On dismissal AppKit returns keyboard focus to the settings window.
+            overlayApplication = .current
+        } else {
+            overlayApplication = front?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? previousApplication : front
+        }
         session.begin()
         sessionStartedAt = ProcessInfo.processInfo.systemUptime
         measuringSession = measure
@@ -207,15 +243,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func showOverlay() {
         if overlay == nil {
             overlay = LauncherPanel.make(store: store, delegate: self,
-                launch: { [weak self] in self?.launch($0) }, dismiss: { [weak self] in self?.hideOverlay() })
+                launch: { [weak self] in self?.launch($0) },
+                dismiss: { [weak self] in self?.hideOverlay() },
+                manageBindings: { [weak self] in self?.showBindings() },
+                editBinding: { [weak self] key in self?.openSettings(.bindings, editing: key) })
         }
         guard let overlay = overlay,
               let screen = NSScreen.screens.first(where: { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }) ?? NSScreen.main else {
             hideOverlay(restoreFocus: false)
             return
         }
-        let area = screen.visibleFrame
-        overlay.setFrameOrigin(NSPoint(x: area.midX - overlay.frame.width / 2, y: area.midY - overlay.frame.height / 2))
+        overlay.place(in: screen.visibleFrame)
         overlay.makeKeyAndOrderFront(nil)
         listener.updateOverlayMonitoring()
     }
@@ -234,6 +272,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let previous = overlayApplication
         overlayApplication = nil
         overlay?.orderOut(nil)
+        if store.unboundKeyHint != nil { store.unboundKeyHint = nil }
         listener.updateOverlayMonitoring()
         if restoreFocus && wasVisible, let previous = previous, !previous.isTerminated,
            LauncherFocusPolicy.shouldRestore(previous: previous.processIdentifier,
@@ -242,28 +281,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             previous.activate(options: .activateIgnoringOtherApps)
         }
     }
-    @objc private func showSettings() {
+    @objc private func showBindings() { openSettings(.bindings) }
+    @objc private func showSettings() { openSettings(.general) }
+
+    private func openSettings(_ tab: SettingsNavigation.Tab, editing key: KeyboardKey? = nil) {
         if let front = NSWorkspace.shared.frontmostApplication,
            front.processIdentifier != ProcessInfo.processInfo.processIdentifier {
             previousApplication = front
         }
         hideOverlay(restoreFocus: false); listener.resetGesture()
         store.refreshApplicationCache()
+        if settingsWindow?.attachedSheet == nil { settingsNavigation.tab = tab }
         if settingsWindow == nil {
-            let view = SettingsView(store: store, retryPermission: { [weak self] in self?.reconnect() }, requestPermission: { [weak self] in self?.listener.requestPermission() }, preview: { [weak self] in self?.showFromMenu() }, resizeWindow: { [weak self] size in
-                guard let window = self?.settingsWindow else { return }
-                let top = window.frame.maxY
-                window.setContentSize(size)
-                window.setFrameOrigin(NSPoint(x: window.frame.minX, y: top - window.frame.height))
-            })
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1039, height: 540),
-                styleMask: [.titled,.closable,.miniaturizable], backing: .buffered, defer: false)
+            let view = SettingsView(store: store, navigation: settingsNavigation,
+                retryPermission: { [weak self] in self?.reconnect() },
+                requestPermission: { [weak self] in self?.listener.requestPermission() },
+                preview: { [weak self] in self?.beginSession(delay: 0, measure: false, fromSettings: true) })
+            let screen = NSScreen.main?.visibleFrame.size ?? CGSize(width: 1080, height: 700)
+            let size = CGSize(width: min(1048, screen.width - 24), height: min(570, screen.height - 54))
+            let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
+                styleMask: [.titled,.closable,.miniaturizable,.resizable], backing: .buffered, defer: false)
             window.title = "CommandDock 设置"; window.isReleasedWhenClosed = false
             window.contentView = NSHostingView(rootView: view); window.delegate = self; window.center()
             settingsWindow = window
         }
         NSApp.activate(ignoringOtherApps: true)
         settingsWindow?.makeKeyAndOrderFront(nil)
+        if let key, settingsWindow?.attachedSheet == nil { settingsNavigation.editingKey = key }
     }
     @objc private func reconnect() {
         hideOverlay()
